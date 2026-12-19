@@ -19,6 +19,7 @@
   "timezone": "Europe/Dublin",
   "cutoff_tue_box": "sun 18:00",
   "cutoff_thu_box": "tue 12:00",
+  "cutoff_thu_box_earliest_wins": true,
   "cutoff_sat_box": "thu 18:00",
   "late_changes": 0,
   "week_format": "YYYY-Www",

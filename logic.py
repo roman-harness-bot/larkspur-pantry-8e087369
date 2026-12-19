@@ -1,10 +1,10 @@
-"""Larkspur Box Desk. Rule ids (R1..R22) refer to mold.md; numbers come from policy/vN.json."""
+"""Larkspur Box Desk. Rule ids (R1..R24) refer to mold.md; numbers come from policy/vN.json."""
 
 from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import textparse as tp
@@ -138,12 +138,17 @@ async def failure(ctx: Context, tid: str, order_id, e: Failed) -> None:
 
 # ---------------------------------------------------------------- cutoffs (R7)
 
-async def cutoffs(ctx: Context) -> tuple[dict, ZoneInfo]:
-    p = ctx.policy
+async def cutoffs(ctx: Context, p: dict) -> tuple[dict, ZoneInfo]:
+    """p is the policy of the case: the one in force when its ticket was received."""
     live = await read(ctx, "kitchen_get_cutoffs", {}) or {}
     table = {d: p.get(f"cutoff_{d}_box") for d in ("tue", "thu", "sat")}
     table.update(live.get("cutoffs") or {})
-    return table, ZoneInfo(live.get("tz") or p["timezone"])
+    tz = ZoneInfo(live.get("tz") or p["timezone"])
+    if p.get("cutoff_thu_box_earliest_wins") and p.get("cutoff_thu_box"):
+        thursday = date(2026, 1, 1)  # any Thursday, to compare the two "day hh:mm" values
+        table["thu"] = min(table.get("thu") or p["cutoff_thu_box"], p["cutoff_thu_box"],
+                           key=lambda spec: cutoff_of(thursday, {"thu": spec}, tz))
+    return table, tz
 
 
 def cutoff_of(box, table: dict, tz: ZoneInfo) -> datetime | None:
@@ -188,11 +193,53 @@ def show(box) -> str:
     return f"{box:%A} {box.day} {box:%B} ({tp.iso_week(box)})"
 
 
+# ---------------------------------------------------------------- photos (R24)
+
+IMAGE_FILE = re.compile(r"\.(jpe?g|png|heic|heif|webp|gif|bmp|tiff?)(\?|$)", re.I)
+
+
+def is_photo(a) -> bool | None:
+    """Whether one attachment is a photo; None if its record does not say."""
+    if isinstance(a, str):
+        a = {"name": a}
+    if not isinstance(a, dict):
+        return None
+    kind = str(a.get("content_type") or a.get("mime_type") or a.get("type") or a.get("kind") or "").lower()
+    if kind.startswith("image") or kind in ("photo", "picture"):
+        return True
+    if any(IMAGE_FILE.search(str(a.get(k) or "")) for k in ("filename", "name", "url")):
+        return True
+    named = any("." in str(a.get(k) or "") for k in ("filename", "name"))
+    return False if kind or named else None
+
+
+def has_photo(ticket: dict, needed: int) -> bool | None:
+    """At least `needed` photos attached to the ticket; None if the app cannot tell. Text never counts."""
+    if isinstance(ticket.get("has_photo"), bool):
+        return ticket["has_photo"]
+    if isinstance(ticket.get("photo_count"), int):
+        return ticket["photo_count"] >= needed
+    for key in ("attachments", "photos"):
+        files = ticket.get(key)
+        if isinstance(files, list):
+            seen = [True if key == "photos" else is_photo(a) for a in files]
+            if seen.count(True) >= needed:
+                return True
+            return None if seen.count(True) + seen.count(None) >= needed else False
+    count = ticket.get("attachment_count")
+    if isinstance(count, int) and count < needed:
+        return False
+    return None
+
+
 # ---------------------------------------------------------------- ticket.created
 
 class Case:
     def __init__(self, ctx: Context, tid: str, ticket: dict, payload: dict):
         self.ctx, self.tid, self.ticket = ctx, tid, ticket
+        # A case keeps the policy in force when its ticket was first received.
+        ctx.state.claim("opened", tid, ctx.virtual_now)
+        self.policy = ctx.policy_at(ctx.state.get("opened", tid))
         self.customer = ticket.get("customer") or ticket.get("customer_id")
         raw = "\n".join(str(ticket[k]) for k in ("subject", "text", "body") if ticket.get(k))
         self.sents = tp.clean(raw)
@@ -361,7 +408,7 @@ async def do_subscription(case: Case, kind: str, sents: list[str]) -> None:
     day = day_of(sub) or day_of(case.order or {})
     boxes = None
     if day:
-        boxes = Boxes(ctx, day, *await cutoffs(ctx))
+        boxes = Boxes(ctx, day, *await cutoffs(ctx, case.policy))
     today = boxes.today if boxes else ctx.now().date()
 
     if kind == "cancel":
@@ -435,7 +482,7 @@ async def do_address(case: Case, sents: list[str]) -> None:
     day = day_of(order) or day_of(case.sub or {})
     if not day:
         return await to_person(case, "address-day", "R11 no delivery day known, address not changed")
-    boxes = Boxes(ctx, day, *await cutoffs(ctx))
+    boxes = Boxes(ctx, day, *await cutoffs(ctx, case.policy))
     box = boxes.next()
     for k in ("delivery_date", "deliver_on", "week"):
         v = str(order.get(k) or "")
@@ -456,8 +503,11 @@ async def do_address(case: Case, sents: list[str]) -> None:
 
 
 async def do_complaint(case: Case, kind: str) -> None:
-    """R14 to R16."""
-    ctx, oid, order, p = case.ctx, case.order_id, case.order, case.ctx.policy
+    """R14 to R16, R23, R24."""
+    ctx, oid, order, p = case.ctx, case.order_id, case.order, case.policy
+    ref = f"direct:{case.tid}:{kind}"
+    if (rec := ctx.state.get("direct", ref)) is not None:
+        return await pay_direct(case, ref, rec)  # a retried delivery: same payment, same key
     sents = case.found[kind]
     meals, count = meal_list(case.sub or {}), meal_count(case.sub or {})
     items, whole = tp.affected(sents, meals, count)
@@ -495,7 +545,18 @@ async def do_complaint(case: Case, kind: str) -> None:
         return await to_person(case, f"{kind}-nomoney", "R14 nothing can be paid for this order")
 
     remedy = p["default_remedy"]
-    if tp.wants_refund(case.sents) and not order.get("gift_card"):
+    if not order.get("gift_card"):
+        if tp.wants_refund(case.sents):
+            remedy = "refund"
+        elif kind == "complaint_spoiled" and p.get("spoiled_photo_remedy"):
+            photo = has_photo(case.ticket, int(p["spoiled_photo_min_attachments"]))
+            if photo is None:
+                return await to_person(case, "photo-unknown",
+                                       "R24 cannot tell whether a photo is attached; no money sent")
+            if photo:
+                remedy = p["spoiled_photo_remedy"]
+                case.notes.append("R24")
+    if remedy == "card_refund":
         remedy = "refund"
     described = "whole box" if whole else ", ".join(items)
     reason = (f"Ticket {case.tid}: {what} {described}; remedy {remedy}; "
@@ -504,14 +565,22 @@ async def do_complaint(case: Case, kind: str) -> None:
                "reason": reason[:2000], "safety": case.safety}
     ctx.state.put("money_items", oid, {**claimed, mine: labels})
 
-    if amount <= int(p["approval_threshold_minor"]):
-        done = await pay_out(ctx, f"direct:{case.tid}:{kind}", pending)
-        case.replies.append(done)
-        case.pending = case.pending or remedy == "refund"
-        return
+    channel, threshold = p["approval_channel"], int(p["approval_threshold_minor"])
+    own_limit = p.get("approval_threshold_missing_refund_minor")
+    if kind == "complaint_missing" and remedy == "refund" and own_limit is not None:
+        channel, threshold = p["approval_channel_missing_refund"], int(own_limit)
+        if amount > threshold:
+            pending["approver"] = p["approver_missing_refund"]
+            reason = f"{reason}; needs approval by {pending['approver']}"
+            pending["reason"] = reason[:2000]
+        else:
+            case.notes.append("R23")
+    if amount <= threshold:
+        ctx.state.put("direct", ref, pending)
+        return await pay_direct(case, ref, pending)
 
     res = await write(ctx, "teamchat_request_approval",
-                      {"channel": p["approval_channel"], "subject": oid, "amount": amount, "reason": reason[:2000]},
+                      {"channel": channel,"subject": oid, "amount": amount, "reason": reason[:2000]},
                       case.tid, "approval", oid, kind)
     res = record(res, "approval")
     aid = str(res.get("approval_id") or res.get("id") or res.get("result"))
@@ -523,6 +592,12 @@ async def do_complaint(case: Case, kind: str) -> None:
     case.replies.append(f"Your report about the {what} items is being reviewed.")
     case.pending = True
     case.approvals = getattr(case, "approvals", []) + [aid]
+
+
+async def pay_direct(case: Case, ref: str, rec: dict) -> None:
+    """R23: a payment that needs no approval."""
+    case.replies.append(await pay_out(case.ctx, ref, rec))
+    case.pending = case.pending or rec["remedy"] == "refund"
 
 
 async def ticket_created(d: Delivery, ctx: Context) -> dict:
@@ -611,7 +686,7 @@ async def work(case: Case) -> dict:
              "complaint_missing": "R14/R16", "complaint_spoiled": "R14/R16"}
     done = ", ".join(f"{k} ({rules[k]})" for k in case.found if k in rules) or "no recognised request (R2)"
     summary = f"{tid}: {done}; ticket {status}" + (", handed to a person (R18)" if person else "") \
-        + (", URGENT (R13)" if case.safety else "")
+        + (", URGENT (R13)" if case.safety else "") + "".join(f", {r}" for r in dict.fromkeys(case.notes))
     return out("deferred" if case.pending else "handled", summary)
 
 
@@ -658,8 +733,20 @@ async def decide(ctx: Context, aid: str, event: dict) -> dict:
         f = flags(ctx, tid)
         f["waiting"] = [a for a in f["waiting"] if a != aid]
         ctx.state.put("tickets", tid, f)
+        # R17: some requests count as approved only when the named person decided.
+        approver = rec.get("approver")
+        wrong = bool(approver) and decision == "approved" \
+            and approver.lower() not in re.split(r"[^a-z]+", str(event.get("by") or "").lower())
         try:
-            if decision == "rejected":
+            if wrong:
+                await hand(ctx, tid, oid, f"approver-{aid}",
+                           f"R17 {rec['remedy']} of {euro(int(rec['amount']))} needs {approver}'s approval; "
+                           f"approval {aid} was not decided by {approver}, so nothing was paid",
+                           rec.get("safety", False))
+                await reply(ctx, tid, f"Thank you for waiting. {ACK}", aid, "reply", "approver")
+                await set_status(ctx, tid, "open", aid)
+                result = out("handled", f"R17 {aid} not decided by {approver}: no money moved, handed to a person")
+            elif decision == "rejected":
                 await hand(ctx, tid, oid, f"rejected-{aid}",
                            f"R17 {rec['remedy']} of {euro(int(rec['amount']))} was rejected (approval {aid})",
                            rec.get("safety", False))
