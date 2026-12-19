@@ -1,0 +1,13 @@
+[
+  {
+    "args": {},
+    "answer": {
+      "cutoffs": {
+        "tue": "sun 18:00",
+        "thu": "tue 18:00",
+        "sat": "thu 18:00"
+      },
+      "tz": "Europe/Dublin"
+    }
+  }
+]

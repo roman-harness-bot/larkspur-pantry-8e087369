@@ -1,0 +1,19 @@
+[
+  {
+    "args": {},
+    "answer": {
+      "pages": [
+        {
+          "id": "allergens",
+          "title": "Allergens",
+          "updated": "2026-02-01"
+        },
+        {
+          "id": "changes",
+          "title": "Changing your box",
+          "updated": "2025-09-14"
+        }
+      ]
+    }
+  }
+]

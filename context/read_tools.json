@@ -1,0 +1,12 @@
+[
+  "helpdesk_get_ticket",
+  "helpdesk_search",
+  "kitchen_get_cutoffs",
+  "orders_get",
+  "orders_get_subscription",
+  "orders_search",
+  "payments_get",
+  "policy_list",
+  "policy_read",
+  "teamchat_get_approval"
+]
