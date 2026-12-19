@@ -1,4 +1,4 @@
-# Mold: Larkspur Box Desk (version 1)
+# Mold: Larkspur Box Desk (version 2)
 
 Client: Larkspur Pantry  
 Order: larkspur-order-1
@@ -34,9 +34,9 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
 - **R6** **DEFAULT** Every write call carries an idempotency key built from the ticket or event, the action and the target (key_format). A repeated delivery of the same ticket_id, event_id or job and week results in effects_per_repeat = 0 new changes, messages, approvals or payments.
   - source: default; evidence: Repeat-safe: a repeat with the same key answers the first result and changes nothing.
   - reason: Exactly-once effects.
-- **R7** **DEFAULT** A request is in time only if the app receives its ticket.created strictly before the cutoff for the subscription's delivery day, read with kitchen_get_cutoffs in timezone Europe/Dublin. Current cutoffs: cutoff_tue_box = sun 18:00, cutoff_thu_box = tue 18:00, cutoff_sat_box = thu 18:00. The live answer overrides these values. Receipt at exactly 18:00 is late.
-  - source: default; evidence: "tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00", "tz": "Europe/Dublin"
-  - reason: The cutoffs come from the kitchen service. Using receipt time and treating the exact minute as late are defaults, since tickets show no sent time.
+- **R7** **DEFAULT** A request is in time only if the app receives its ticket.created strictly before the cutoff for the subscription's delivery day, read with kitchen_get_cutoffs in timezone Europe/Dublin. Current cutoffs: cutoff_tue_box = sun 18:00, cutoff_thu_box = tue 12:00, cutoff_sat_box = thu 18:00. The live answer overrides these values, except that for a Thursday box the earlier of the live answer and cutoff_thu_box applies. Receipt at exactly the cutoff time is late. A ticket received before this change arrived is judged by the cutoff in force when it was received.
+  - source: default; evidence: Thursday's packing cutoff moves to Tuesday 12:00.
+  - reason: changed by order larkspur-change-1. The Thursday cutoff moved from Tuesday 18:00 to 12:00. Taking the earlier value stops a kitchen service that has not yet been updated from allowing late changes.
 - **R8** **DEFAULT** Skip: call subscription_skip for the week the customer names, or the next box if none is named, when that week's cutoff has not passed. If it has passed, make late_changes = 0 changes, reply that the box is already being packed, and offer to skip the following week.
   - source: default; evidence: skip
   - reason: A packed box cannot be assumed stoppable, and a different week is not skipped without the customer asking.
@@ -58,15 +58,15 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
 - **R14** **DEFAULT** Missing or spoiled amount in minor units: floor(order total / number of meals in the subscription) x number of affected meals. A whole box is the order total (whole_box_percent = 100). The amount is capped at the remaining amount from payments_get. If the affected items or the meal count are unknown, ask the customer once, or hand to a person if they cannot be derived. If the amount is min_money_minor = 0 or less, or the order has no delivered_at, send no money and hand to a person.
   - source: default; evidence: complain about missing or spoiled items
   - reason: No item prices or remedy were given. A per-meal share is proportional. No claim window or photo requirement is added.
-- **R15** **DEFAULT** The remedy is store credit (default_remedy). It is a card refund if the customer asks for money back, unless the order's gift_card flag is true, in which case it is credit. The final_sale flag does not block a missing or spoiled remedy.
-  - source: default; evidence: Give store credit against an order (never cash; needs review).
-  - reason: Credit keeps the value with Larkspur, and the customer may still ask for their money.
-- **R16** **DEFAULT** Every credit or refund above approval_threshold_minor = 0 needs approval first. Call teamchat_request_approval in approval_channel with the order id as subject, the exact amount, and a reason giving ticket id, items, remedy type and delivery date. Set the ticket to pending and tell the customer it is being reviewed. No money call is made before approval.
-  - source: default; evidence: Give store credit against an order (never cash; needs review).
-  - reason: The schema requires review of credit. Extending it to refunds is a default, as cash cannot be taken back.
-- **R17** **DEFAULT** On approval.decided, confirm with teamchat_get_approval. If approved, re-read payments_get and call payments_issue_credit or payments_refund once for the approved amount (money_calls_per_approval = 1). If that exceeds the remaining amount, pay nothing and hand to a person. After a credit, reply and set solved. After a refund, reply that it has been started and keep pending. If rejected, move no money, hand to a person with the decision, and leave the ticket open.
-  - source: default; evidence: The decision arrives later as an approval.decided webhook to your app.
-  - reason: The approved amount is what runs. A person words a refusal.
+- **R15** **DEFAULT** The remedy is store credit (default_remedy). It is a card refund if the customer asks for money back, or if the item is spoiled and the ticket has a photo (R24). If the order's gift_card flag is true, it is credit in every case. The final_sale flag does not block a missing or spoiled remedy.
+  - source: default; evidence: spoiled items with a photo are refunded to the card instead of credited
+  - reason: changed by order larkspur-change-1. Spoiled items with a photo now go to the card. The gift card exception is kept.
+- **R16** **DEFAULT** Every credit or refund above approval_threshold_minor = 0 needs approval first, except a card refund for missing items. A card refund for missing items needs approval only when it is above approval_threshold_missing_refund_minor = 2000 (over €20.00), and at or below that it follows R23. That approval is requested in approval_channel_missing_refund = accounts, from approver_missing_refund = Aoife. All other approvals are requested in approval_channel. Call teamchat_request_approval with the order id as subject, the exact amount, and a reason giving ticket id, items, remedy type and delivery date, naming Aoife where her approval is needed. Set the ticket to pending and tell the customer it is being reviewed. No money call that needs approval is made before it.
+  - source: default; evidence: refunds for missing items over €20 need Aoife's approval in #accounts
+  - reason: changed by order larkspur-change-1. Card refunds for missing items get their own threshold, channel and approver. Other money keeps the earlier approval rule.
+- **R17** **DEFAULT** On approval.decided, confirm with teamchat_get_approval. A card refund for missing items above approval_threshold_missing_refund_minor counts as approved only if the decision is by approver_missing_refund = Aoife. A decision by anyone else moves no money and goes to a person. If approved, re-read payments_get and call payments_issue_credit or payments_refund once for the approved amount (money_calls_per_approval = 1). If that exceeds the remaining amount, pay nothing and hand to a person. After a credit, reply and set solved. After a refund, reply that it has been started and keep pending. If rejected, move no money, hand to a person with the decision, and leave the ticket open.
+  - source: default; evidence: need Aoife's approval in #accounts
+  - reason: changed by order larkspur-change-1. Only Aoife can approve a missing-item refund over €20.
 - **R18** **DEFAULT** Hand to a person: request type other, unclear text after clarifications_max = 1 question, ownership mismatch, and every case these rules send to a person. Post one message per ticket and reason in team_channel with ticket id, order id and reason. Set the ticket to open and send one acknowledgement saying a colleague will follow up.
   - source: default; evidence: Talk to the team.
   - reason: No handoff path was given.
@@ -82,6 +82,12 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
 - **R22** **DEFAULT** On schedule.packing_report, run at packing_report_time = fri 09:00 Europe/Dublin and file packing_reports_per_week = 1 report for the current week in week_format. It gives counts of skips, pauses, cancellations, swaps, address changes, missing items and spoiled items the app recorded since the previous report, with affected order or subscription ids. A week with none is filed with zero counts.
   - source: default; evidence: File the weekly packing report for a week.
   - reason: Friday 09:00 follows the week's Thursday 18:00 cutoff. Nobody stated the time or content.
+- **R23** A card refund for missing items of at most approval_threshold_missing_refund_minor = 2000 (€20.00 or less) needs no approval. The amount is the total for the missing items in that request, worked out under R14. Re-read payments_get, call payments_refund once, reply that the refund has been started, and keep the ticket pending until refund.settled (R19). R3, R5, R6 and R14 still apply.
+  - source: change:larkspur-change-1; evidence: refunds for missing items over €20 need Aoife's approval in #accounts
+  - reason: Added by order larkspur-change-1. Only refunds over €20 need Aoife's approval.
+- **R24** A spoiled-item complaint whose ticket has at least spoiled_photo_min_attachments = 1 photo attached is remedied by spoiled_photo_remedy = card_refund instead of store credit, whether or not the customer asks for money. A photo only mentioned in the text does not count. The amount follows R14 and approval follows R16 and R17. If the order's gift_card flag is true, the remedy is credit. Without a photo, R15 applies. If the app cannot tell whether a photo is attached, hand to a person and send no money.
+  - source: change:larkspur-change-1; evidence: spoiled items with a photo are refunded to the card instead of credited
+  - reason: Added by order larkspur-change-1.
 
 ## Policy values (policy/vN.json)
 
@@ -106,7 +112,7 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
   "effects_per_repeat": 0,
   "timezone": "Europe/Dublin",
   "cutoff_tue_box": "sun 18:00",
-  "cutoff_thu_box": "tue 18:00",
+  "cutoff_thu_box": "tue 12:00",
   "cutoff_sat_box": "thu 18:00",
   "late_changes": 0,
   "week_format": "YYYY-Www",
@@ -127,7 +133,12 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
   "review_notes_per_change": 1,
   "max_retries": 3,
   "packing_report_time": "fri 09:00",
-  "packing_reports_per_week": 1
+  "packing_reports_per_week": 1,
+  "approval_threshold_missing_refund_minor": 2000,
+  "approval_channel_missing_refund": "accounts",
+  "approver_missing_refund": "Aoife",
+  "spoiled_photo_remedy": "card_refund",
+  "spoiled_photo_min_attachments": 1
 }
 ```
 
@@ -183,3 +194,28 @@ Marked **DEFAULT**: chosen by the harness because nobody said; confirm with the 
 - Whether the 'changes' policy page is current or holds other limits: not relied on.
 - Packing report timing and content: R22.
 - What to do about an approval nobody decides: the ticket stays pending, with no automatic expiry or payment.
+
+## Change larkspur-change-1 at 2026-03-10T13:00:00Z
+
+> Two changes from now: refunds for missing items over €20 need Aoife's approval in #accounts (no approval was needed below €300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.
+
+- cutoff_thu_box (R7): tue 18:00 -> tue 12:00. For Thursday boxes the earlier of the live kitchen answer and this value now applies (before, the live answer always won).
+- Card refunds for missing items of €20.00 or less (R16, R23): approval required -> no approval.
+- Card refunds for missing items over €20.00 (R16, R17): approval in box-desk-approvals by no named person -> approval by Aoife in #accounts.
+- Spoiled items with a photo (R15, R24): store credit unless money was asked for -> card refund, except gift card orders, which stay credit.
+- New policy values: approval_threshold_missing_refund_minor = 2000, approval_channel_missing_refund = accounts, approver_missing_refund = Aoife, spoiled_photo_remedy = card_refund, spoiled_photo_min_attachments = 1.
+- Unchanged: approval_threshold_minor = 0 and approval_channel = box-desk-approvals still cover all other credits and refunds.
+- UNCLEAR: The order says no approval was needed below €300 before. The mold says every credit and refund needed approval (approval_threshold_minor = 0), and no €300 limit appears in it. Please confirm which is true of the live app.
+- UNCLEAR: Because of that mismatch, this change loosens control: missing-item card refunds of €20 or less now move with no approval. No limit on repeat claims exists. Please confirm this is intended.
+- UNCLEAR: The order says 'refunds', so missing-item store credit still needs approval at any amount in box-desk-approvals. A small card refund is therefore easier to get than a small credit. Should the €20 threshold and Aoife also cover credits?
+- UNCLEAR: Missing items are still credited by default (R15), so the €20 rule applies only when the customer asks for money back.
+- UNCLEAR: The €20 threshold is applied to each request. It is not stated whether several missing-item claims on one order should be added together.
+- UNCLEAR: The order says 'Two changes from now' but contains three (approval, spoiled remedy, cutoff). It was read as all taking effect on receipt. If it means a later start, or that one of these is not meant yet, please say.
+- UNCLEAR: The new Thursday cutoff (Tuesday 12:00) had already passed when the order arrived (Tuesday 2026-03-10, 13:00 Dublin). It is applied to tickets received from now, so this week's Thursday box is closed to new changes. Please confirm, or say it starts next week.
+- UNCLEAR: It is not known whether kitchen_get_cutoffs already returns Tuesday 12:00. The kitchen service should be updated to match.
+- UNCLEAR: It is not known whether helpdesk_get_ticket returns attachments or says which are photos. The app does not judge what a photo shows.
+- UNCLEAR: Gift card orders: the order does not say whether spoiled items with a photo should still be credited. The credit exception was kept.
+- UNCLEAR: Refunds for spoiled items with a photo still need approval at any amount in box-desk-approvals. The order names Aoife only for missing items.
+- UNCLEAR: How Aoife appears in the approval.decided 'by' field is not given, and neither is a stand-in for when she is away. Confirm too that the app can post to #accounts.
+- UNCLEAR: Approvals already pending in box-desk-approvals for missing-item refunds over €20 will not be paid unless Aoife decides them. They go to a person.
+- UNCLEAR: The mold's success line 'No money moves without an approval' and its decision 'All credits and refunds need prior approval' are now out of date for missing-item refunds of €20 or less. They should be updated, as only rules and policy values are returned here.
