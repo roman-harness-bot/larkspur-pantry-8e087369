@@ -449,7 +449,9 @@ async def do_address(case: Case, sents: list[str]) -> None:
     await write(ctx, "orders_update_address", {"order_id": oid, "address": address}, case.tid, "address", oid)
     await changed(case, "address", oid,
                   f"The delivery address of order {oid} (box for {show(box)}) is now: {address}.")
-    if tp.future_address(sents):
+    # A follow-up sentence ("Use it from now on.") counts; one asking for something else does not.
+    others = {s for k, v in case.found.items() if k != "address" for s in v}
+    if tp.future_address([s for s in case.sents if s in sents or s not in others]):
         await to_person(case, "address-future", "R11 the customer also wants future boxes changed")
 
 

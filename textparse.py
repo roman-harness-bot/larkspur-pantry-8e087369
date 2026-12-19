@@ -198,9 +198,23 @@ def new_address(sents: list[str]) -> str | None:
     return None
 
 
+# Words that ask for later boxes too. A bare "subscription" is not one: customers name it to identify themselves.
+FUTURE = (r"\b(future|from now on|going forward|permanent\w*|(every|each) (box|delivery|order|week)|"
+          r"all (of )?(my |the )?(future |other |later )?(boxes|deliveries|orders)|"
+          r"(later|following|other) (boxes|deliveries|orders|ones)|"
+          r"(on|for|in|to) (my |the )?(whole |entire )?subscription(?! (order|box|[A-Z]+-\d))|"
+          r"subscription(.s)? address|(change|update)\w* (my |the )?subscription(?! (order|box)))\b")
+KEEP = r"\b(stays?|keeps?|remains?|unchanged|as (it|they) (is|are)|the same|old address)\b"
+
+
 def future_address(sents: list[str]) -> bool:
-    return any(re.search(r"\b(future|from now on|every (box|delivery|week)|all (my )?(boxes|deliveries)|permanent\w*|"
-                         r"subscription|going forward)\b", s, re.I) for s in sents)
+    """The customer also wants later boxes changed (R11). "Not my future boxes" is not such a request."""
+    for s in sents:
+        for clause in re.split(r"[,;:()]|\s[-–—]\s|\b(?:but|although|though)\b", s, flags=re.I):
+            if re.search(FUTURE, clause, re.I) and not re.search(KEEP, clause, re.I) \
+                    and not _negated(clause, rf"(?:{FUTURE})"):
+                return True
+    return False
 
 
 def swap_meal(sents: list[str]) -> str | None:

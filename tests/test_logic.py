@@ -108,6 +108,34 @@ def test_address(run):
     assert w.did("orders_update_address")[0]["address"] == "12 Oak St, Dublin 8"
 
 
+@pytest.mark.parametrize("extra", [
+    "",
+    "It is the box on my subscription HS-1.",
+    "This is for my subscription order HO-1.",
+    "Only order HO-1, not my future boxes.",
+    "Just this one, please do not change it for every delivery.",
+    "My future boxes stay at the old address.",
+])
+def test_address_named_order_only(run, extra):
+    w = World(f"Please change the address of order HO-1 to 12 Oak St., Dublin 8. {extra}")
+    run(w)
+    assert len(w.did("orders_update_address")) == 1 and len(w.did("teamchat_post")) == 1
+    assert w.did("helpdesk_set_status")[-1]["status"] == "solved"
+
+
+@pytest.mark.parametrize("extra", [
+    "Please also use it for all future boxes.",
+    "Use it from now on.",
+    "Please update the address on my subscription too.",
+    "Not only this box, but every delivery.",
+])
+def test_address_future_boxes_go_to_a_person(run, extra):
+    w = World(f"Please change the address of order HO-1 to 12 Oak St., Dublin 8. {extra}")
+    run(w)
+    assert len(w.did("orders_update_address")) == 1 and len(w.did("teamchat_post")) == 2
+    assert w.did("helpdesk_set_status")[-1]["status"] == "open"
+
+
 def test_duplicate_is_merged(run):
     w = World("Please skip my next box.")
     w.tickets["TK-1"] = dict(w.tickets["TK-2"])
