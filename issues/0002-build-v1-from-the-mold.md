@@ -34,3 +34,6 @@ Delivery kinds:
 - [ ] `approval.decided`
 - [ ] `refund.settled`
 - [ ] `schedule.packing_report`
+
+---
+Closed: Released from f80c86db5b5b; gate: passed
